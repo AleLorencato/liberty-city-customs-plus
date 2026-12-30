@@ -1,0 +1,12 @@
+# Saída de build e logs / saves locais
+dist/
+*.dll
+*.log
+*.tmp
+garage_*.ini
+
+# Sistema / editor
+.vs/
+.vscode/
+Thumbs.db
+desktop.ini
