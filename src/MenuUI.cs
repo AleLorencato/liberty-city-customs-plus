@@ -68,7 +68,7 @@ namespace LibertyCityCustomsPlus
             Natives.DRAW_RECT(PANEL_X, TOP_Y + 0.0025f, PANEL_W, 0.005f, 65, 175, 255, 255);
 
             DrawTextLeft(left + 0.011f, TOP_Y + 0.012f, "MECANICO LCC", 0.29f, 0.44f, 255, 255, 255, 255, 0);
-            DrawTextLeft(left + 0.011f, TOP_Y + 0.040f, "CEL: " + phoneNumber, 0.195f, 0.28f, 105, 205, 255, 255, 0);
+            DrawTextLeft(left + 0.011f, TOP_Y + 0.040f, "CEL: " + FormatPhone(phoneNumber), 0.195f, 0.28f, 105, 205, 255, 255, 0);
             DrawTextRight(left + 0.14f, right - 0.011f, TOP_Y + 0.040f, "$" + playerMoney.ToString("N0"), 0.20f, 0.29f, 115, 235, 130, 255, 0);
 
             float subTop = TOP_Y + HEADER_H;
@@ -126,7 +126,7 @@ namespace LibertyCityCustomsPlus
             Natives.DRAW_RECT(0.50f, hintY, hintW, 0.032f, 8, 12, 18, 215);
             string hint = usingController
                 ? "STICK/DPAD NAVEGAR   |   A CONFIRMAR   |   B FECHAR"
-                : "W/S ou SETAS NAVEGAR   |   E/ENTER CONFIRMAR   |   Q/ESC FECHAR";
+                : "W/S ou SETAS NAVEGAR   |   E/ENTER CONFIRMAR   |   Q/BACKSPACE FECHAR";
             DrawTextCentered(0.50f, hintY - 0.009f, hint, 0.18f, 0.26f, 225, 232, 242, 255, 0);
 
             DrawToast(toastMessage, toastR, toastG, toastB);
@@ -263,7 +263,7 @@ namespace LibertyCityCustomsPlus
             Natives.DRAW_RECT(0.50f, hintY, hintW, 0.032f, 8, 12, 18, 215);
             string hint = usingController
                 ? "STICK/DPAD NAVEGAR   |   A CONFIRMAR   |   B VOLTAR   |   R-STICK CAM   |   L3 NITRO   |   R3 NEON"
-                : "W/S NAVEGAR   |   A/D FILTRO   |   E CONFIRMAR   |   Q VOLTAR   |   SHIFT NITRO   |   N NEON";
+                : "W/S NAVEGAR   |   A/D FILTRO   |   E CONFIRMAR   |   Q/BACKSPACE VOLTAR   |   SHIFT NITRO   |   N NEON";
             DrawTextCentered(0.50f, hintY - 0.009f, hint, 0.18f, 0.26f, 225, 232, 242, 255, 0);
 
             // Toast notification banner (top right)
@@ -334,6 +334,16 @@ namespace LibertyCityCustomsPlus
                 float cw = barW * baseFill;
                 Natives.DRAW_RECT(barX + cw * 0.5f, y + 0.001f, cw, barH, 235, 242, 250, 245);
             }
+        }
+
+        private static string FormatPhone(string number)
+        {
+            if (string.IsNullOrEmpty(number)) return "";
+            if (number.Length == 10)
+                return number.Substring(0, 3) + "-" + number.Substring(3, 3) + "-" + number.Substring(6, 4);
+            if (number.Length == 7)
+                return number.Substring(0, 3) + "-" + number.Substring(3, 4);
+            return number;
         }
 
         private static float Clamp01(float v)

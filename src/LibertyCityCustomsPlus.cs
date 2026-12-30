@@ -54,6 +54,10 @@ namespace LibertyCityCustomsPlus
         private PersonalVehicleManager _pv;
 
         private bool _phoneRegistered;
+        private string _targetPhoneDigits = "5225550199";
+        private bool _phoneCallWasActive;
+        private int _lastPhoneTriggerTick;
+        private string _lastPhoneDebugKey = "";
         private bool _mechanicMenuOpen;
         private bool _mechanicInActions;
         private int _mechanicSelIndex;
@@ -114,6 +118,7 @@ namespace LibertyCityCustomsPlus
         private int _lastPruneTick;
         private int _lastBlipCheckTick;
         private bool _errorLogged;
+        private string _loggedPadBackend = "";
         private string _logPath;
 
         // Startup safety & cached render state (keeps OnDrawing free of unsafe native lookups)
@@ -136,13 +141,25 @@ namespace LibertyCityCustomsPlus
         {
             OnlyRaiseKeyEventsWhenInGame = true;
 
-            string baseDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "IVSDKDotNet", "scripts");
+            string rootDir = "";
+            try { rootDir = IVGame.GameStartupPath; } catch { }
+            if (string.IsNullOrEmpty(rootDir))
+                rootDir = AppDomain.CurrentDomain.BaseDirectory;
+
+            string baseDir = Path.Combine(rootDir, "IVSDKDotNet", "scripts");
+            if (!Directory.Exists(baseDir))
+            {
+                string alt = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "IVSDKDotNet", "scripts");
+                if (Directory.Exists(alt))
+                    baseDir = alt;
+            }
             string dataDir = Path.Combine(baseDir, "LibertyCityCustomsPlus");
             string iniPath = Path.Combine(baseDir, "LibertyCityCustomsPlus.ini");
             string wavPath = Path.Combine(dataDir, "assets", "nitro.wav");
             _logPath = Path.Combine(baseDir, "LibertyCityCustomsPlus.log");
 
             _cfg.Load(iniPath);
+            _targetPhoneDigits = ExtractDigits(_cfg.MechanicPhoneNumber);
             _handling = new HandlingManager(_cfg, _logPath);
             _nitro = new NitroSystem(_cfg, wavPath);
             _camera = new GarageCamera(_cfg);
@@ -150,18 +167,6 @@ namespace LibertyCityCustomsPlus
             _pv.OnToast = ShowToast;
             _pv.OnSpawnedInGarage = OnPersonalVehicleSpawnedInGarage;
             _pv.Load();
-
-            try
-            {
-                if (_cfg.PersonalVehiclesEnabled && !string.IsNullOrEmpty(_cfg.MechanicPhoneNumber))
-                {
-                    _phoneRegistered = RegisterPhoneNumber(_cfg.MechanicPhoneNumber, OnMechanicPhoneDialed);
-                }
-            }
-            catch
-            {
-                _phoneRegistered = false;
-            }
 
             // 3 main garages (Broker/Dukes, Bohan, Alderney) + 4th classic location from 2015 mod
             _garages.Add(new GarageLocation("LCC Broker", 858.73f, -122.11f, 5.40f, 877.74f, -115.06f, 5.52f, 88.77f));
@@ -174,12 +179,31 @@ namespace LibertyCityCustomsPlus
 
             _filteredColors = ColorCatalog.GetByGroup(ColorCatalog.Groups[0]);
 
+            Initialized += OnInitialized;
             Tick += OnTick;
             Drawing += OnDrawing;
             KeyDown += OnKeyDown;
             IngameStartup += OnIngameStartup;
             GameLoad += OnGameLoad;
             Uninitialize += OnUninitialize;
+        }
+
+        private void OnInitialized(object sender, EventArgs e)
+        {
+            LogInfo("Initialized. logPath=" + _logPath + " targetPhone=" + _targetPhoneDigits + " pvEnabled=" + _cfg.PersonalVehiclesEnabled);
+            try
+            {
+                if (_cfg.PersonalVehiclesEnabled && !string.IsNullOrEmpty(_targetPhoneDigits))
+                {
+                    _phoneRegistered = RegisterPhoneNumber(_targetPhoneDigits, OnMechanicPhoneDialed);
+                    LogInfo("RegisterPhoneNumber('" + _targetPhoneDigits + "') => " + _phoneRegistered);
+                }
+            }
+            catch (Exception ex)
+            {
+                _phoneRegistered = false;
+                LogInfo("RegisterPhoneNumber EXC: " + ex.GetType().Name + ": " + ex.Message);
+            }
         }
 
         private void OnGameLoad(object sender, EventArgs e)
@@ -207,9 +231,9 @@ namespace LibertyCityCustomsPlus
         {
             try
             {
-                if (_phoneRegistered && !string.IsNullOrEmpty(_cfg.MechanicPhoneNumber))
+                if (_phoneRegistered && !string.IsNullOrEmpty(_targetPhoneDigits))
                 {
-                    UnregisterPhoneNumber(_cfg.MechanicPhoneNumber);
+                    UnregisterPhoneNumber(_targetPhoneDigits);
                     _phoneRegistered = false;
                 }
                 if (_inGarage)
@@ -229,8 +253,14 @@ namespace LibertyCityCustomsPlus
         {
             try
             {
+                LogInfo("OnMechanicPhoneDialed fired. ready=" + _gameReady + " inGarage=" + _inGarage + " pv=" + _cfg.PersonalVehiclesEnabled);
                 if (!_gameReady || _inGarage || !_cfg.PersonalVehiclesEnabled)
                     return;
+
+                int now = Environment.TickCount;
+                if (now - _lastPhoneTriggerTick < 2500)
+                    return;
+                _lastPhoneTriggerTick = now;
 
                 _mechanicMenuOpen = true;
                 _mechanicInActions = false;
@@ -279,12 +309,12 @@ namespace LibertyCityCustomsPlus
                         HandleHorizontal(1);
                     else if (e.KeyCode == _cfg.KeyConfirm || e.KeyCode == Keys.Enter)
                         ConfirmSelection();
-                    else if (e.KeyCode == _cfg.KeyBack || e.KeyCode == Keys.Back || e.KeyCode == Keys.Escape)
+                    else if (e.KeyCode == _cfg.KeyBack || e.KeyCode == Keys.Back)
                         GoBack();
                 }
                 else if (_mechanicMenuOpen)
                 {
-                    if (e.KeyCode == _cfg.MechanicKey || e.KeyCode == _cfg.KeyBack || e.KeyCode == Keys.Back || e.KeyCode == Keys.Escape)
+                    if (e.KeyCode == _cfg.MechanicKey || e.KeyCode == _cfg.KeyBack || e.KeyCode == Keys.Back)
                     {
                         MechanicBackOrClose();
                     }
@@ -394,6 +424,11 @@ namespace LibertyCityCustomsPlus
                 if (dt <= 0f || dt > 0.2f) dt = 0.016f;
 
                 _input.Update(_cfg.PadNitroButton, _cfg.PadNeonButton);
+                if (!string.IsNullOrEmpty(_input.ActiveBackend) && _input.ActiveBackend != _loggedPadBackend)
+                {
+                    _loggedPadBackend = _input.ActiveBackend;
+                    LogInfo("Input backend: " + _loggedPadBackend);
+                }
 
                 if (now - _lastPruneTick > 3000)
                 {
@@ -493,6 +528,8 @@ namespace LibertyCityCustomsPlus
 
         private void TickOutsideGarage(float dt)
         {
+            PollCustomPhoneDial();
+
             int curVeh = GetPlayerValidVehicle();
 
             if (_mechanicMenuOpen)
@@ -1872,6 +1909,79 @@ namespace LibertyCityCustomsPlus
         private static float ClampFloat(float v, float min, float max)
         {
             return v < min ? min : (v > max ? max : v);
+        }
+
+        private void PollCustomPhoneDial()
+        {
+            if (!_cfg.PersonalVehiclesEnabled || string.IsNullOrEmpty(_targetPhoneDigits))
+                return;
+
+            try
+            {
+                IVPhoneInfo phone = IVPhoneInfo.ThePhoneInfo;
+                if (phone == null)
+                    return;
+
+                string raw = phone.CurrentNumberInput;
+                string digits = ExtractDigits(raw);
+                bool calling = (phone._f1B0 == 1 || phone._f1F8 == 1 || phone._f1B8 == 56);
+
+                if (digits == _targetPhoneDigits)
+                {
+                    string dbgKey = digits + "|" + phone.State + "|" + phone._f1B0 + "|" + phone._f1B8 + "|" + phone._f1F8;
+                    if (dbgKey != _lastPhoneDebugKey)
+                    {
+                        _lastPhoneDebugKey = dbgKey;
+                        LogInfo("PhoneMatch raw='" + (raw ?? "") + "' state=" + phone.State + " f1B0=" + phone._f1B0 + " f1B8=" + phone._f1B8 + " f1F8=" + phone._f1F8);
+                    }
+
+                    if (calling && !_phoneCallWasActive)
+                    {
+                        _phoneCallWasActive = true;
+                        OnMechanicPhoneDialed();
+                    }
+                    else if (!calling)
+                    {
+                        _phoneCallWasActive = false;
+                    }
+                }
+                else
+                {
+                    _phoneCallWasActive = false;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static string ExtractDigits(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            char[] buf = new char[s.Length];
+            int n = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c >= '0' && c <= '9')
+                    buf[n++] = c;
+            }
+            return n == 0 ? "" : new string(buf, 0, n);
+        }
+
+        private void LogInfo(string msg)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(_logPath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    Directory.CreateDirectory(dir);
+                string line = DateTime.UtcNow.ToString("o") + " [INFO] " + msg + Environment.NewLine;
+                File.AppendAllText(_logPath, line);
+            }
+            catch
+            {
+            }
         }
 
         private void LogError(string where, Exception ex)

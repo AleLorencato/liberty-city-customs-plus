@@ -533,28 +533,98 @@ namespace LibertyCityCustomsPlus
             Natives.GET_CHAR_COORDINATES(playerPed, out px, out py, out pz);
             Natives.GET_CHAR_HEADING(playerPed, out ph);
 
-            // Spawn ~7.5m in front/slightly right of the player, safely snapped to ground
-            double rad = ph * Math.PI / 180.0;
-            float fwdX = -(float)Math.Sin(rad);
-            float fwdY = (float)Math.Cos(rad);
-            float rightX = fwdY;
-            float rightY = -fwdX;
+            float sx = 0f, sy = 0f, sz = 0f, sh = ph;
+            bool foundRoadNode = false;
 
-            float sx = px + fwdX * 7.5f + rightX * 1.5f;
-            float sy = py + fwdY * 7.5f + rightY * 1.5f;
-            float sz = pz + 1.0f;
-            float groundZ = pz;
+            // 1. Prefer a valid nearby road node at a similar elevation (prevents rooftop/alley spawns!)
+            for (int n = 1; n <= 10; n++)
+            {
+                float nx = 0f, ny = 0f, nz = 0f, nh = 0f;
+                try
+                {
+                    Natives.GET_NTH_CLOSEST_CAR_NODE_WITH_HEADING(px, py, pz, (uint)n, out nx, out ny, out nz, out nh);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (Math.Abs(nx) < 0.01f && Math.Abs(ny) < 0.01f && Math.Abs(nz) < 0.01f)
+                    continue;
+
+                float dz = Math.Abs(nz - pz);
+                if (dz > 8.0f)
+                    continue;
+
+                float dx = nx - px;
+                float dy = ny - py;
+                float distSq = dx * dx + dy * dy;
+                if (distSq < 4.5f * 4.5f || distSq > 100.0f * 100.0f)
+                    continue;
+
+                sx = nx;
+                sy = ny;
+                sz = nz + 0.5f;
+                sh = nh;
+                foundRoadNode = true;
+                Log("ROAD_NODE n=" + n + " dist=" + Math.Sqrt(distSq).ToString("0.0") + " dz=" + (nz - pz).ToString("0.0"));
+                break;
+            }
+
+            // 2. Relaxed fallback: closest road node within reasonable elevation
+            if (!foundRoadNode)
+            {
+                try
+                {
+                    float nx = 0f, ny = 0f, nz = 0f, nh = 0f;
+                    Natives.GET_CLOSEST_CAR_NODE_WITH_HEADING(px, py, pz, out nx, out ny, out nz, out nh);
+                    if ((Math.Abs(nx) > 0.01f || Math.Abs(ny) > 0.01f) && Math.Abs(nz - pz) <= 15.0f)
+                    {
+                        sx = nx;
+                        sy = ny;
+                        sz = nz + 0.5f;
+                        sh = nh;
+                        foundRoadNode = true;
+                        Log("ROAD_NODE_FALLBACK dz=" + (nz - pz).ToString("0.0"));
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            // 3. Last-resort fallback: close to player at player's own elevation (never jump up onto a roof!)
+            if (!foundRoadNode)
+            {
+                double rad = ph * Math.PI / 180.0;
+                float fwdX = -(float)Math.Sin(rad);
+                float fwdY = (float)Math.Cos(rad);
+                sx = px + fwdX * 5.0f;
+                sy = py + fwdY * 5.0f;
+                sz = pz + 0.35f;
+                sh = ph + 90.0f;
+                try
+                {
+                    float groundZ = pz;
+                    Natives.GET_GROUND_Z_FOR_3D_COORD(sx, sy, pz + 1.5f, out groundZ);
+                    if (groundZ >= pz - 3.0f && groundZ <= pz + 1.2f)
+                        sz = groundZ + 0.4f;
+                }
+                catch
+                {
+                }
+                Log("STREET_FALLBACK_OFFSET");
+            }
+
             try
             {
-                Natives.GET_GROUND_Z_FOR_3D_COORD(sx, sy, pz + 4.0f, out groundZ);
-                if (groundZ > pz - 10.0f && groundZ < pz + 10.0f)
-                    sz = groundZ + 0.5f;
+                Natives.REQUEST_COLLISION_AT_POSN(sx, sy, sz);
             }
             catch
             {
             }
 
-            return StartSpawn(slot, sv.ModelHash, sx, sy, sz, ph + 90.0f, SpawnRequestMode.DirectStreet, 0);
+            return StartSpawn(slot, sv.ModelHash, sx, sy, sz, sh, SpawnRequestMode.DirectStreet, 0);
         }
 
         public bool QueueGarageSpawn(int slot, float x, float y, float z, float heading, int replaceVehHandle)
@@ -584,7 +654,7 @@ namespace LibertyCityCustomsPlus
 
             try
             {
-                Natives.REQUEST_MODEL(modelHash);
+                Natives.REQUEST_MODEL(unchecked((int)modelHash));
             }
             catch (Exception ex)
             {
@@ -599,7 +669,7 @@ namespace LibertyCityCustomsPlus
         {
             if (_spawnModelHash != 0)
             {
-                try { Natives.MARK_MODEL_AS_NO_LONGER_NEEDED(_spawnModelHash); } catch { }
+                try { Natives.MARK_MODEL_AS_NO_LONGER_NEEDED(unchecked((int)_spawnModelHash)); } catch { }
             }
             _spawnMode = SpawnRequestMode.None;
             _spawnSlot = -1;
@@ -622,7 +692,7 @@ namespace LibertyCityCustomsPlus
                     Toast("FALHA AO CARREGAR MODELO DO VEICULO", 255, 85, 75);
                     CancelPendingSpawn();
                 }
-                else if (Natives.HAS_MODEL_LOADED(_spawnModelHash))
+                else if (Natives.HAS_MODEL_LOADED(unchecked((int)_spawnModelHash)))
                 {
                     CompletePendingSpawn(handling, nitro);
                 }
@@ -742,10 +812,22 @@ namespace LibertyCityCustomsPlus
                 }
             }
 
+            if (mode == SpawnRequestMode.DirectStreet)
+            {
+                try
+                {
+                    Natives.REQUEST_COLLISION_AT_POSN(x, y, z);
+                    Natives.CLEAR_AREA_OF_CARS(x, y, z, 4.0f);
+                }
+                catch
+                {
+                }
+            }
+
             int newVeh = 0;
             try
             {
-                Natives.CREATE_CAR(hash, x, y, z, out newVeh, true);
+                Natives.CREATE_CAR(unchecked((int)hash), x, y, z, out newVeh, true);
             }
             catch (Exception ex)
             {
@@ -777,7 +859,7 @@ namespace LibertyCityCustomsPlus
 
             if (mode == SpawnRequestMode.DirectStreet)
             {
-                Toast(sv.DisplayName + " ENTREGUE!", 95, 230, 125);
+                Toast(sv.DisplayName + " ENTREGUE NA RUA PROXIMA!", 95, 230, 125);
             }
             else if (mode == SpawnRequestMode.SafehouseAuto)
             {

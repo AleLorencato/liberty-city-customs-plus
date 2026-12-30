@@ -31,6 +31,9 @@ namespace LibertyCityCustomsPlus
         [DllImport("xinput1_3.dll", EntryPoint = "XInputGetState")]
         private static extern uint XInputGetState13(uint dwUserIndex, out XState pState);
 
+        [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")]
+        private static extern uint XInputGetState910(uint dwUserIndex, out XState pState);
+
         [StructLayout(LayoutKind.Sequential)]
         private struct JoyInfoEx
         {
@@ -67,8 +70,9 @@ namespace LibertyCityCustomsPlus
         private const ushort XINPUT_X = 0x4000;
         private const ushort XINPUT_Y = 0x8000;
 
-        private bool _useX14 = true;
-        private bool _xinputMissing = false;
+        private int _xinputMode = 0; // 0 = xinput1_4, 1 = xinput1_3, 2 = xinput9_1_0, 3 = unavailable
+        private string _lastBackend = "";
+        public string ActiveBackend { get { return _lastBackend; } }
 
         private bool _prevA, _prevB, _prevX, _prevUp, _prevDown, _prevLeft, _prevRight, _prevNeon;
         private int _nextNavTick;
@@ -104,12 +108,14 @@ namespace LibertyCityCustomsPlus
             TriggerZoomDelta = 0f;
 
             XState xs;
-            bool gotPad = TryReadXInput(out xs);
+            uint xSlot;
+            bool gotPad = TryReadXInput(out xs, out xSlot);
             int now = Environment.TickCount;
 
             if (gotPad)
             {
                 UsingController = true;
+                _lastBackend = "XInput(" + XInputDllName() + ", slot " + xSlot + ")";
                 XPad g = xs.Gamepad;
 
                 bool up = (g.Buttons & XINPUT_DPAD_UP) != 0 || g.ThumbLY > 16000;
@@ -175,15 +181,23 @@ namespace LibertyCityCustomsPlus
                 if (joyGetPosEx(0, ref ji) == 0)
                 {
                     UsingController = true;
-                    bool up = ji.dwYpos < 18000 || ji.dwPOV == 0;
-                    bool down = ji.dwYpos > 48000 || ji.dwPOV == 18000;
-                    bool left = ji.dwXpos < 18000 || ji.dwPOV == 27000;
-                    bool right = ji.dwXpos > 48000 || ji.dwPOV == 9000;
-                    bool a = (ji.dwButtons & 2) != 0;   // Cross
-                    bool b = (ji.dwButtons & 4) != 0;   // Circle
-                    bool x = (ji.dwButtons & 1) != 0;   // Square
-                    bool l3 = (ji.dwButtons & 1024) != 0;
-                    bool r3 = (ji.dwButtons & 2048) != 0;
+                    _lastBackend = "WinMM(joyGetPosEx, btns=0x" + ji.dwButtons.ToString("X") + ")";
+
+                    bool povActive = ji.dwPOV >= 0 && ji.dwPOV <= 36000;
+                    bool povUp = povActive && (ji.dwPOV == 0 || ji.dwPOV == 4500 || ji.dwPOV == 31500);
+                    bool povDown = povActive && (ji.dwPOV == 18000 || ji.dwPOV == 13500 || ji.dwPOV == 22500);
+                    bool povLeft = povActive && (ji.dwPOV == 27000 || ji.dwPOV == 22500 || ji.dwPOV == 31500);
+                    bool povRight = povActive && (ji.dwPOV == 9000 || ji.dwPOV == 4500 || ji.dwPOV == 13500);
+
+                    bool up = ji.dwYpos < 18000 || povUp;
+                    bool down = ji.dwYpos > 48000 || povDown;
+                    bool left = ji.dwXpos < 18000 || povLeft;
+                    bool right = ji.dwXpos > 48000 || povRight;
+
+                    // Standard Xbox DirectInput layout (fixes inverted B=confirm / X=back!)
+                    bool a = (ji.dwButtons & 1) != 0;   // A -> Confirm
+                    bool b = (ji.dwButtons & 2) != 0;   // B -> Back
+                    bool x = (ji.dwButtons & 4) != 0;   // X -> Enter garage
 
                     if (up && (!_prevUp || now >= _nextNavTick))
                     {
@@ -209,8 +223,9 @@ namespace LibertyCityCustomsPlus
                     if (b && !_prevB) PadBackPressed = true;
                     if (x && !_prevX) PadEnterPressed = true;
 
-                    PadNitroHeld = l3;
-                    if (r3 && !_prevNeon) PadNeonTogglePressed = true;
+                    PadNitroHeld = IsWinmmButtonDown(ji.dwButtons, nitroBtn);
+                    bool neonDown = IsWinmmButtonDown(ji.dwButtons, neonBtn);
+                    if (neonDown && !_prevNeon) PadNeonTogglePressed = true;
 
                     // Generic DirectInput right stick (Z/R axes centered around 32767)
                     RightStickX = NormalizeAxis(ji.dwZpos);
@@ -223,11 +238,12 @@ namespace LibertyCityCustomsPlus
                     _prevA = a;
                     _prevB = b;
                     _prevX = x;
-                    _prevNeon = r3;
+                    _prevNeon = neonDown;
                 }
                 else
                 {
                     UsingController = false;
+                    _lastBackend = "None";
                     _prevUp = _prevDown = _prevLeft = _prevRight = false;
                     _prevA = _prevB = _prevX = _prevNeon = false;
                 }
@@ -274,42 +290,74 @@ namespace LibertyCityCustomsPlus
             return (buttons & XINPUT_LS) != 0;
         }
 
-        private bool TryReadXInput(out XState state)
+        private static bool IsWinmmButtonDown(int buttons, string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            string n = name.ToUpperInvariant();
+            if (n == "LS" || n == "L3") return (buttons & 256) != 0;
+            if (n == "RS" || n == "R3") return (buttons & 512) != 0;
+            if (n == "LB" || n == "L1") return (buttons & 16) != 0;
+            if (n == "RB" || n == "R1") return (buttons & 32) != 0;
+            if (n == "X" || n == "SQUARE") return (buttons & 4) != 0;
+            if (n == "Y" || n == "TRIANGLE") return (buttons & 8) != 0;
+            return (buttons & 256) != 0;
+        }
+
+        private string XInputDllName()
+        {
+            if (_xinputMode == 0) return "xinput1_4";
+            if (_xinputMode == 1) return "xinput1_3";
+            if (_xinputMode == 2) return "xinput9_1_0";
+            return "none";
+        }
+
+        private bool TryReadXInput(out XState state, out uint connectedSlot)
         {
             state = new XState();
-            if (_xinputMissing)
-                return false;
+            connectedSlot = 0;
 
-            try
+            while (_xinputMode < 3)
             {
-                if (_useX14)
+                try
                 {
-                    return XInputGetState14(0, out state) == 0;
+                    // Check all 4 XInput slots (0..3), not just slot 0!
+                    for (uint slot = 0; slot < 4; slot++)
+                    {
+                        uint res;
+                        if (_xinputMode == 0)
+                            res = XInputGetState14(slot, out state);
+                        else if (_xinputMode == 1)
+                            res = XInputGetState13(slot, out state);
+                        else
+                            res = XInputGetState910(slot, out state);
+
+                        if (res == 0)
+                        {
+                            connectedSlot = slot;
+                            return true;
+                        }
+                    }
+                    // DLL loaded and queried all 4 slots cleanly; no XInput pad connected
+                    return false;
                 }
-                return XInputGetState13(0, out state) == 0;
-            }
-            catch (DllNotFoundException)
-            {
-                if (_useX14)
+                catch (DllNotFoundException)
                 {
-                    _useX14 = false;
-                    try
-                    {
-                        return XInputGetState13(0, out state) == 0;
-                    }
-                    catch (DllNotFoundException)
-                    {
-                        _xinputMissing = true;
-                        return false;
-                    }
+                    _xinputMode++;
                 }
-                _xinputMissing = true;
-                return false;
+                catch (EntryPointNotFoundException)
+                {
+                    _xinputMode++;
+                }
+                catch (BadImageFormatException)
+                {
+                    _xinputMode++;
+                }
+                catch
+                {
+                    return false;
+                }
             }
-            catch
-            {
-                return false;
-            }
+            return false;
         }
 
         private static float NormalizeStick(short raw)

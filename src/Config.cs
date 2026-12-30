@@ -94,7 +94,7 @@ namespace LibertyCityCustomsPlus
         // Personal Vehicles (v2.0)
         public bool PersonalVehiclesEnabled = true;
         public bool AutoSpawnAtSafehouse = true;
-        public string MechanicPhoneNumber = "5550199";
+        public string MechanicPhoneNumber = "5225550199";
         public Keys MechanicKey = Keys.F6;
         public int PriceDelivery = 0;
         public int PriceInsurance = 500;
